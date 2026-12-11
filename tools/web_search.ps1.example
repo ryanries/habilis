@@ -1,0 +1,48 @@
+<#
+.SYNOPSIS
+    Example drop-in tool plugin for Ollama-Agent.ps1: web_search.
+
+.NOTES
+    Rename this file to web_search.ps1 (removing the .example suffix) to enable it.
+    Any *.ps1 file inside the .\tools\ folder next to Ollama-Agent.ps1 is loaded
+    automatically on startup and can call Register-AgentTool and Get-JsonProp.
+
+    Option A (below): Local SearXNG instance (free, private, self-hosted).
+    Option B (commented): Brave Search API using $env:BRAVE_API_KEY (never hardcode keys).
+#>
+
+Register-AgentTool `
+    -Name 'web_search' `
+    -Description 'Search the web and return top results with titles, URLs, and snippets.' `
+    -Properties ([ordered]@{
+        query       = [ordered]@{ type = 'string';  description = 'Search query text.' }
+        max_results = [ordered]@{ type = 'integer'; description = 'Maximum results to return (default 5, max 10).' }
+    }) `
+    -Required @('query') `
+    -Handler {
+        param($ArgsObj)
+        $query = [string](Get-JsonProp $ArgsObj 'query' '')
+        if ([string]::IsNullOrWhiteSpace($query)) { return 'ERROR: query cannot be empty.' }
+        $max = [Math]::Max(1, [Math]::Min(10, [int](Get-JsonProp $ArgsObj 'max_results' 5)))
+        $encoded = [Uri]::EscapeDataString($query)
+
+        # --- Option A: Local SearXNG instance (http://localhost:8080) ---
+        $searxUrl = if ($env:SEARXNG_URL) { $env:SEARXNG_URL.TrimEnd('/') } else { 'http://localhost:8080' }
+        $res = Invoke-RestMethod -Uri "$searxUrl/search?q=$encoded&format=json" -TimeoutSec 20
+        $items = @($res.results | Select-Object -First $max)
+        if ($items.Count -eq 0) { return "No web results found for '$query'." }
+
+        return (($items | ForEach-Object {
+            "- $($_.title)`n  URL: $($_.url)`n  $($_.content)"
+        }) -join "`n`n")
+
+        # --- Option B: Brave Search API (set $env:BRAVE_API_KEY first) ---
+        # if (-not $env:BRAVE_API_KEY) { return 'ERROR: BRAVE_API_KEY environment variable is not set.' }
+        # $headers = @{ 'Accept' = 'application/json'; 'X-Subscription-Token' = $env:BRAVE_API_KEY }
+        # $res = Invoke-RestMethod -Uri "https://api.search.brave.com/res/v1/web/search?q=$encoded&count=$max" -Headers $headers -TimeoutSec 20
+        # $items = @($res.web.results | Select-Object -First $max)
+        # if ($items.Count -eq 0) { return "No web results found for '$query'." }
+        # return (($items | ForEach-Object {
+        #     "- $($_.title)`n  URL: $($_.url)`n  $($_.description)"
+        # }) -join "`n`n")
+    }
