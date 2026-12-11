@@ -1254,12 +1254,15 @@ if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
-    $SystemPrompt = @"
-You are a helpful local assistant with access to files inside a single allowed workspace directory.
-Use your tools (list_files, search_files, read_file, plus any additional registered tools) whenever the user asks about files or information in the workspace.
-All file paths must be relative to the workspace root (e.g. "notes/todo.md", not absolute paths).
-You may make multiple sequential or parallel tool calls until you have verified the answer from actual file contents. Never fabricate file contents.
-"@
+    if (Test-Path .\systemprompt) {
+        $SystemPrompt = (Get-Content .\systemprompt -Raw)
+    }
+    $SystemPrompt += @'
+        You have access to files inside a single allowed workspace directory. Use your tools (list_files, search_files, read_file, plus any additional registered tools) whenever the user asks about files or information in the workspace.
+        All file paths must be relative to the workspace root (e.g. "notes/todo.md", not absolute paths).
+        You may make multiple sequential or parallel tool calls until you have verified the answer from actual file contents. Never fabricate file contents.
+'@    
+    
 }
 
 if ($script:Sandbox.AllowWrite) {
