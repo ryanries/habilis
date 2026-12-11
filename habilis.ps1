@@ -11,12 +11,13 @@
     or by dropping *.ps1 plugin scripts into a sibling .\tools\ directory.
 
 .EXAMPLE
-    .\script.ps1 -Model "your-model" -SandboxRoot "D:\AIWorkspace"
+    .\habilis.ps1 -Model "your-model" -SandboxRoot "D:\AIWorkspace"
 
 .EXAMPLE
-    .\script.ps1 -Model "your-model" -SandboxRoot "D:\AIWorkspace" -ShowThinking
+    .\habilis.ps1 -Model "your-model" -SandboxRoot "D:\AIWorkspace" -ShowThinking
+
 .EXAMPLE
-    .\script.ps1 -AllowWrite
+    .\habilis.ps1 -AllowWrite
 
 .PARAMETER AllowWrite
     Enables write_file for UTF-8 text. Existing files require overwrite=true.
@@ -27,18 +28,15 @@
 #>
 [CmdletBinding()]
 param(
-    #[Parameter(Mandatory)]
     [string]$Model = 'qwen4-accuracy',
 
-    #[Parameter(Mandatory)]
-    [string]$SandboxRoot = 'C:\Users\ryanr\repos\habilis\sandbox',
+    [string]$SandboxRoot = '',
 
     [string]$OllamaUrl = 'http://localhost:11434',
 
     [string]$ToolsDir = '',
 
-    [string]$SystemPrompt = (Get-Content .\systemprompt -Raw),
-    
+    [string]$SystemPrompt = '',
 
     [switch]$ShowThinking,
 
@@ -53,7 +51,7 @@ param(
     [ValidateRange(1, 120)]
     [int]$TimeoutMinutes = 15,
 
-    [switch]$AllowWrite = $true,
+    [switch]$AllowWrite,
 
     [switch]$TestWrite
 )
@@ -67,7 +65,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 # ============================================================================
 # 1. Sandboxed Windows Filesystem Engine (Win32 Handle + Final-Path Verified)
 # ============================================================================
-if (-not ('OllamaSandboxFsV3' -as [type])) {
+if (-not ('OllamaSandboxFsV4' -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -78,7 +76,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
-public sealed class OllamaSandboxFsV3
+public sealed class OllamaSandboxFsV4
 {
     private const uint GENERIC_READ = 0x80000000;
     private const uint FILE_SHARE_READ = 0x00000001;
@@ -185,7 +183,7 @@ public sealed class OllamaSandboxFsV3
 
     public bool AllowWrite { get; private set; }
 
-    public OllamaSandboxFsV3(string rootPath, bool allowHardLinks, bool allowWrite)
+    public OllamaSandboxFsV4(string rootPath, bool allowHardLinks, bool allowWrite)
     {
         if (string.IsNullOrWhiteSpace(rootPath))
             throw new ArgumentException("Sandbox root path cannot be empty.");
@@ -314,8 +312,12 @@ public sealed class OllamaSandboxFsV3
             if (seg == ".") continue;
             if (seg == "..")
                 throw new UnauthorizedAccessException("Parent directory traversal ('..') is not allowed.");
+            if (seg.EndsWith(".") || seg.EndsWith(" "))
+                throw new UnauthorizedAccessException("Path components cannot end with a dot or space.");
+            if (seg.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new UnauthorizedAccessException("Path contains invalid filename characters.");
 
-            string baseName = seg.TrimEnd(' ', '.');
+            string baseName = seg;
             int dot = baseName.IndexOf('.');
             if (dot >= 0) baseName = baseName.Substring(0, dot);
             if (ReservedDeviceNames.Contains(baseName))
@@ -326,7 +328,14 @@ public sealed class OllamaSandboxFsV3
                 throw new UnauthorizedAccessException("Access denied: symlinks and junctions are blocked inside the sandbox.");
         }
 
-        string combined = NormalizeTrailingSlash(Path.GetFullPath(current));
+        string normalizedCurrent = NormalizeTrailingSlash(current);
+        string combined = NormalizeTrailingSlash(Path.GetFullPath(normalizedCurrent));
+        if (!string.Equals(combined, normalizedCurrent, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Path normalization mismatch.");
+
+        if (!allowRoot && string.Equals(combined, DisplayRoot, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("A relative file path inside the sandbox is required.");
+
         bool lexicallyInside = string.Equals(combined, DisplayRoot, StringComparison.OrdinalIgnoreCase)
             || combined.StartsWith(_displayPrefix, StringComparison.OrdinalIgnoreCase);
 
@@ -386,7 +395,7 @@ public sealed class OllamaSandboxFsV3
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             IntPtr.Zero,
             OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
             IntPtr.Zero);
 
         if (hFile.IsInvalid)
@@ -405,12 +414,12 @@ public sealed class OllamaSandboxFsV3
             if (!GetFileInformationByHandle(hFile, out info))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to query file information.");
 
-            if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                throw new IOException("Path refers to a directory, not a file: " + relativePath);
-
             string finalPath = GetFinalPath(hFile);
             if (!IsInsideCanonicalRoot(finalPath))
                 throw new UnauthorizedAccessException("Access denied: file resolves outside the sandbox.");
+
+            if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                throw new IOException("Path refers to a directory, not a file: " + relativePath);
 
             if (!AllowHardLinks && info.NumberOfLinks > 1)
                 throw new UnauthorizedAccessException("Access denied: hard-linked files are blocked in sandbox mode.");
@@ -516,11 +525,11 @@ public sealed class OllamaSandboxFsV3
         string name = ToRelativePath(ValidateRelativePath(path, false));
         byte[] bytes = new UTF8Encoding(false, true).GetBytes(content);
         using (SafeFileHandle root = CreateFileW(CanonicalRoot, 0x20 /* FILE_TRAVERSE */,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero))
         {
             if (root.IsInvalid || !String.Equals(NormalizeTrailingSlash(GetFinalPath(root)),
-                CanonicalRoot, StringComparison.Ordinal))
+                CanonicalRoot, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Cannot verify workspace root.");
             using (SafeFileHandle file = OpenForWrite(root, name, overwrite))
             {
@@ -528,7 +537,7 @@ public sealed class OllamaSandboxFsV3
                 if (GetFileType(file) != FILE_TYPE_DISK ||
                     !GetFileInformationByHandle(file, out info) || info.NumberOfLinks != 1 ||
                     (info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
-                    !GetFinalPath(file).StartsWith(_canonicalPrefix, StringComparison.Ordinal))
+                    !GetFinalPath(file).StartsWith(_canonicalPrefix, StringComparison.OrdinalIgnoreCase))
                     throw new UnauthorizedAccessException("Expected a single-link regular file inside the workspace.");
                 using (FileStream stream = new FileStream(file, FileAccess.Write))
                 {
@@ -648,7 +657,15 @@ public sealed class OllamaSandboxFsV3
 "@
 }
 
-$script:Sandbox = [OllamaSandboxFsV3]::new($SandboxRoot, $AllowHardLinks.IsPresent, $AllowWrite.IsPresent)
+if ([string]::IsNullOrWhiteSpace($SandboxRoot)) {
+    $SandboxRoot = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        Join-Path $PSScriptRoot 'sandbox'
+    } else {
+        Join-Path (Get-Location).Path 'sandbox'
+    }
+}
+
+$script:Sandbox = [OllamaSandboxFsV4]::new($SandboxRoot, $AllowHardLinks.IsPresent, $AllowWrite.IsPresent)
 if ($TestWrite) {
     if (-not $script:Sandbox.AllowWrite) { throw 'TestWrite requires -AllowWrite.' }
     $name = 'ollama-test-' + [guid]::NewGuid().ToString('N') + '.txt'
@@ -688,6 +705,27 @@ function Get-JsonProp {
     $prop = $Obj.PSObject.Properties[$Name]
     if ($null -ne $prop -and $null -ne $prop.Value) { return $prop.Value }
     return $Default
+}
+
+function Get-JsonBoolProp {
+    param(
+        $Obj,
+        [Parameter(Mandatory)][string]$Name,
+        [bool]$Default = $false
+    )
+    $val = Get-JsonProp $Obj $Name $null
+    if ($null -eq $val) { return $Default }
+    if ($val -is [bool]) { return $val }
+    if ($val -is [string]) {
+        $s = $val.Trim()
+        if ($s -match '^(true|1)$')  { return $true }
+        if ($s -match '^(false|0)$') { return $false }
+        throw "Invalid boolean value '$val' for '$Name'."
+    }
+    if ($val -is [int] -or $val -is [long] -or $val -is [double] -or $val -is [decimal]) {
+        return ($val -ne 0)
+    }
+    throw "Invalid boolean value for '$Name'."
 }
 
 function Register-AgentTool {
@@ -737,11 +775,11 @@ function Get-OllamaToolSchemas {
 
 function Invoke-AgentTool {
     param(
-        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Name,
         $RawArguments
     )
 
-    if (-not $script:ToolRegistry.Contains($Name)) {
+    if ([string]::IsNullOrWhiteSpace($Name) -or -not $script:ToolRegistry.Contains($Name)) {
         return "ERROR: Unknown tool '$Name'."
     }
 
@@ -772,6 +810,27 @@ function Test-StreamIsBinary {
     $buf = New-Object byte[] 8192
     $read = $Stream.Read($buf, 0, $buf.Length)
     $Stream.Position = 0
+    if ($read -eq 0) { return $false }
+
+    if ($read -ge 4) {
+        if (($buf[0] -eq 0xFF -and $buf[1] -eq 0xFE -and $buf[2] -eq 0x00 -and $buf[3] -eq 0x00) -or
+            ($buf[0] -eq 0x00 -and $buf[1] -eq 0x00 -and $buf[2] -eq 0xFE -and $buf[3] -eq 0xFF)) {
+            for ($i = 4; ($i + 3) -lt $read; $i += 4) {
+                if ($buf[$i] -eq 0 -and $buf[$i + 1] -eq 0 -and $buf[$i + 2] -eq 0 -and $buf[$i + 3] -eq 0) { return $true }
+            }
+            return $false
+        }
+    }
+    if ($read -ge 2) {
+        if (($buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) -or
+            ($buf[0] -eq 0xFE -and $buf[1] -eq 0xFF)) {
+            for ($i = 2; ($i + 1) -lt $read; $i += 2) {
+                if ($buf[$i] -eq 0 -and $buf[$i + 1] -eq 0) { return $true }
+            }
+            return $false
+        }
+    }
+
     for ($i = 0; $i -lt $read; $i++) {
         if ($buf[$i] -eq 0) { return $true }
     }
@@ -793,7 +852,7 @@ Register-AgentTool `
     -Handler {
         param($ArgsObj)
         $relPath    = [string](Get-JsonProp $ArgsObj 'path' '.')
-        $recursive  = [bool](Get-JsonProp $ArgsObj 'recursive' $true)
+        $recursive  = Get-JsonBoolProp $ArgsObj 'recursive' $true
         $pattern    = [string](Get-JsonProp $ArgsObj 'pattern' '')
         $maxResults = [Math]::Max(1, [Math]::Min(500, [int](Get-JsonProp $ArgsObj 'max_results' 200)))
 
@@ -815,7 +874,7 @@ Register-AgentTool `
         if ($truncated) {
             [void]$sb.AppendLine("... (results truncated; narrow 'path' or 'pattern')")
         }
-        return $sb.ToString().TrimEnd()
+        return $sb.ToString().TrimEnd("`r", "`n")
     }
 
 Register-AgentTool `
@@ -847,6 +906,8 @@ Register-AgentTool `
                 $lineNum = 0
                 $emitted = 0
                 $hitCharLimit = $false
+                $lineTruncated = $false
+                $truncatedLineChars = 0
                 $hasMore = $false
 
                 while ($null -ne ($line = $sr.ReadLine())) {
@@ -855,28 +916,45 @@ Register-AgentTool `
                     if ($emitted -ge $maxLines) { $hasMore = $true; break }
 
                     $formatted = "{0,5}: {1}" -f $lineNum, $line
-                    if (($sb.Length + $formatted.Length + 2) -gt $maxChars) {
+                    $sepLen = if ($emitted -gt 0) { 1 } else { 0 }
+                    if (($sb.Length + $sepLen + $formatted.Length) -gt $maxChars) {
+                        if ($emitted -eq 0) {
+                            [void]$sb.Append($formatted.Substring(0, [Math]::Min($formatted.Length, $maxChars)))
+                            $emitted++
+                            $lineTruncated = $true
+                            $truncatedLineChars = $line.Length
+                            $hitCharLimit = $true
+                            $hasMore = ($null -ne $sr.ReadLine())
+                            break
+                        }
                         $hitCharLimit = $true
                         $hasMore = $true
                         break
                     }
-                    [void]$sb.AppendLine($formatted)
+                    if ($emitted -gt 0) { [void]$sb.Append("`n") }
+                    [void]$sb.Append($formatted)
                     $emitted++
                 }
 
                 if ($emitted -eq 0) {
+                    if ($lineNum -eq 0 -and $startLine -eq 1) {
+                        return "File '$relPath' is empty (0 bytes)."
+                    }
                     return "File '$relPath' has $lineNum line(s); start_line=$startLine is past end of file."
                 }
 
                 $endLine = $startLine + $emitted - 1
                 $header = "=== $relPath (lines $startLine-$endLine, $fileSize bytes) ==="
                 $footer = ''
-                if ($hitCharLimit) {
+                if ($lineTruncated) {
+                    $cont = if ($hasMore) { "; call read_file with start_line=$($endLine + 1) to continue" } else { '' }
+                    $footer = "`n... (line $endLine truncated at 64 KB; total line length: $truncatedLineChars chars$cont)"
+                } elseif ($hitCharLimit) {
                     $footer = "`n... (output capped at 64 KB; call read_file with start_line=$($endLine + 1) to continue)"
                 } elseif ($hasMore) {
                     $footer = "`n... (more lines available; call read_file with start_line=$($endLine + 1) to continue)"
                 }
-                return ($header + "`n" + $sb.ToString().TrimEnd() + $footer)
+                return ($header + "`n" + $sb.ToString() + $footer)
             }
             finally {
                 $sr.Dispose()
@@ -928,8 +1006,8 @@ Register-AgentTool `
         if ([string]::IsNullOrEmpty($query)) { return 'ERROR: query cannot be empty.' }
         $relPath       = [string](Get-JsonProp $ArgsObj 'path' '.')
         $filePattern   = [string](Get-JsonProp $ArgsObj 'file_pattern' '')
-        $useRegex      = [bool](Get-JsonProp $ArgsObj 'regex' $false)
-        $caseSensitive = [bool](Get-JsonProp $ArgsObj 'case_sensitive' $false)
+        $useRegex      = Get-JsonBoolProp $ArgsObj 'regex' $false
+        $caseSensitive = Get-JsonBoolProp $ArgsObj 'case_sensitive' $false
         $maxResults    = [Math]::Max(1, [Math]::Min(200, [int](Get-JsonProp $ArgsObj 'max_results' 50)))
         $maxFileBytes  = 5MB
 
@@ -1018,6 +1096,7 @@ if (-not [string]::IsNullOrWhiteSpace($ToolsDir) -and (Test-Path -LiteralPath $T
 function Test-OllamaModel {
     $reqBody = (@{ model = $Model } | ConvertTo-Json -Compress)
     $content = New-Object System.Net.Http.StringContent($reqBody, [System.Text.Encoding]::UTF8, 'application/json')
+    $resp = $null
     try {
         $resp = $script:HttpClient.PostAsync("$($script:BaseUrl)/api/show", $content).GetAwaiter().GetResult()
         $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -1032,6 +1111,7 @@ function Test-OllamaModel {
         }
     }
     finally {
+        if ($null -ne $resp) { $resp.Dispose() }
         $content.Dispose()
     }
 }
@@ -1163,6 +1243,17 @@ function Invoke-OllamaChatTurn {
 # 6. Interactive Terminal Loop
 # ============================================================================
 if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
+    $promptPath = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        Join-Path $PSScriptRoot 'systemprompt'
+    } else {
+        Join-Path (Get-Location).Path 'systemprompt'
+    }
+    if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
+        $SystemPrompt = [string](Get-Content -LiteralPath $promptPath -Raw)
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
     $SystemPrompt = @"
 You are a helpful local assistant with access to files inside a single allowed workspace directory.
 Use your tools (list_files, search_files, read_file, plus any additional registered tools) whenever the user asks about files or information in the workspace.
@@ -1232,9 +1323,8 @@ try {
         $messages.Add([ordered]@{ role = 'user'; content = $userInput })
 
         try {
-            $round = 0
+            $toolRounds = 0
             while ($true) {
-                $round++
                 $turn = Invoke-OllamaChatTurn -Messages $messages -DisplayThinking $displayThinking
 
                 $assistantMsg = [ordered]@{
@@ -1244,19 +1334,24 @@ try {
                 if (-not [string]::IsNullOrEmpty($turn.Thinking)) {
                     $assistantMsg['thinking'] = $turn.Thinking
                 }
-                if ($turn.ToolCalls.Count -gt 0) {
-                    $assistantMsg['tool_calls'] = $turn.ToolCalls
-                }
-                $messages.Add($assistantMsg)
 
                 if ($turn.ToolCalls.Count -eq 0) {
+                    $messages.Add($assistantMsg)
                     break
                 }
 
-                if ($round -ge $MaxToolRounds) {
+                if ($toolRounds -ge $MaxToolRounds) {
                     Write-Host "[warn] Reached MaxToolRounds ($MaxToolRounds); stopping tool loop." -ForegroundColor Yellow
+                    if ([string]::IsNullOrEmpty($assistantMsg['content'])) {
+                        $assistantMsg['content'] = "[Stopped: reached MaxToolRounds ($MaxToolRounds).]"
+                    }
+                    $messages.Add($assistantMsg)
                     break
                 }
+
+                $toolRounds++
+                $assistantMsg['tool_calls'] = $turn.ToolCalls
+                $messages.Add($assistantMsg)
 
                 foreach ($tc in $turn.ToolCalls) {
                     $fn       = Get-JsonProp $tc 'function' $null
