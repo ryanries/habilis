@@ -1249,20 +1249,21 @@ if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
         Join-Path (Get-Location).Path 'systemprompt'
     }
     if (Test-Path -LiteralPath $promptPath -PathType Leaf) {
-        $SystemPrompt = [string](Get-Content -LiteralPath $promptPath -Raw)
+        $SystemPrompt = ([string](Get-Content -LiteralPath $promptPath -Raw)).TrimEnd()
+    } elseif (Test-Path -LiteralPath '.\systemprompt' -PathType Leaf) {
+        $SystemPrompt = ([string](Get-Content -LiteralPath '.\systemprompt' -Raw)).TrimEnd()
     }
-}
 
-if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
-    if (Test-Path .\systemprompt) {
-        $SystemPrompt = (Get-Content .\systemprompt -Raw)
+    $genericToolsPrompt = @'
+You have access to files inside a single allowed workspace directory. Use your tools (list_files, search_files, read_file, plus any additional registered tools such as web_search and web_fetch) whenever the user asks about files in the workspace or current information from the web.
+All file paths must be relative to the workspace root (e.g. "notes/todo.md", not absolute paths).
+You may make multiple sequential or parallel tool calls until you have verified the answer from actual tool results. Never fabricate file contents or web results.
+'@
+    if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
+        $SystemPrompt = "You are a helpful local assistant.`n$genericToolsPrompt"
+    } else {
+        $SystemPrompt = "$SystemPrompt`n`n$genericToolsPrompt"
     }
-    $SystemPrompt += @'
-        You have access to files inside a single allowed workspace directory. Use your tools (list_files, search_files, read_file, plus any additional registered tools) whenever the user asks about files or information in the workspace.
-        All file paths must be relative to the workspace root (e.g. "notes/todo.md", not absolute paths).
-        You may make multiple sequential or parallel tool calls until you have verified the answer from actual file contents. Never fabricate file contents.
-'@    
-    
 }
 
 if ($script:Sandbox.AllowWrite) {

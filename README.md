@@ -3,6 +3,7 @@
 A self-contained Windows PowerShell terminal agent for local Ollama models with:
 
 - **Strict Win32-enforced filesystem sandboxing** (recursive read-only access inside one allowed subdirectory, blocking breakout attempts)
+- **Built-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, auto-loaded from `tools\web_search.ps1`)
 - **Streaming `/api/chat` support** (live `thinking` and `content` tokens + multi-turn tool calling)
 - **Extensible tool registry** (add tools inline or drop `*.ps1` plugins into `tools\`)
 - **Zero external dependencies** (works on Windows PowerShell 5.1 and PowerShell 7+)
@@ -14,7 +15,7 @@ A self-contained Windows PowerShell terminal agent for local Ollama models with:
 | File | Purpose |
 | --- | --- |
 | `habilis.ps1` | Main script: Win32 sandbox engine, tool registry, built-in file tools, Ollama client, and interactive terminal loop |
-| `tools\web_search.ps1.example` | Commented drop-in plugin example for adding `web_search` (rename to `web_search.ps1` to enable) |
+| `tools\web_search.ps1` | Official auto-loaded web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` |
 | `README.md` | Usage, security design, extension guide, and Ollama/GGUF notes |
 
 ---
@@ -48,7 +49,7 @@ Enable opt-in UTF-8 file writing (`write_file`):
 | `-SandboxRoot` | `.\sandbox` *(next to `habilis.ps1`)* | Root directory the model is strictly confined to |
 | `-OllamaUrl` | `http://localhost:11434` | Ollama API base URL |
 | `-ToolsDir` | `.\tools` | Optional folder of `*.ps1` plugin scripts auto-loaded at startup |
-| `-SystemPrompt` | `.\systemprompt` if present, else built-in | Custom system prompt override |
+| `-SystemPrompt` | `.\systemprompt` + generic tool instructions | Custom system prompt override; when omitted, reads gitignored `systemprompt` (if present) and appends generic workspace/tool instructions |
 | `-ShowThinking` | `$false` | Display model `thinking` tokens live in the console |
 | `-Think` | *(omitted)* | Optional Ollama `think` parameter (`true`, `false`, `low`, `medium`, `high`, `max`). Omitted by default to respect your Modelfile |
 | `-AllowHardLinks` | `$false` | Allow reading files with NTFS link count > 1 (blocked by default; always blocked for writes) |
@@ -79,6 +80,15 @@ All paths accepted and returned by these tools are **relative to `-SandboxRoot`*
    Recursively searches text or `.NET` regex across sandbox files (skips binaries and files > 5 MB; 250 ms regex timeout to prevent ReDoS).
 4. **`write_file(path, content, overwrite?)`** *(only registered when `-AllowWrite` is passed)*
    Writes a UTF-8 text file into an existing sandbox directory via `NtCreateFile` with `OBJ_DONT_REPARSE` relative to a verified root handle; requires `overwrite=true` to replace an existing file and blocks hard links and reparse points.
+
+### Bundled Web Extension (`tools\web_search.ps1`)
+
+Auto-loaded on startup (zero-config, no API key required):
+
+5. **`web_search(query, max_results?, time_range?, region?)`**
+   Searches the web via DuckDuckGo (`html.duckduckgo.com` with automatic fallback to `lite.duckduckgo.com`), strips ads, unwraps redirect URLs, and returns titles, URLs, and snippets (default 5, max 10).
+6. **`web_fetch(url, start_char?, max_chars?)`**
+   Fetches and extracts readable text from a public `http://` or `https://` URL with pagination (`default 16000`, `max 65536` chars). Enforces SSRF protection by rejecting non-HTTP schemes, embedded credentials, `localhost`, and private/loopback/link-local/CGNAT/non-global IPv4 & IPv6 addresses on both the initial URL and every HTTP redirect; disables cookies and default credentials; rejects binary/non-text responses; and caps raw downloads at 2 MB.
 
 ---
 
@@ -112,7 +122,7 @@ Register-AgentTool `
     }
 ```
 
-See `tools\web_search.ps1.example` for a ready-to-adapt `web_search` plugin (supporting local SearXNG or Brave Search API).
+See `tools\web_search.ps1` for a full plugin example (registering `web_search` and `web_fetch`).
 
 ---
 
