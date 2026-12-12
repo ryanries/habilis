@@ -3,7 +3,7 @@
 A self-contained Windows PowerShell terminal agent for local Ollama models with:
 
 - **Strict Win32-enforced filesystem sandboxing** (recursive read-only access inside one allowed subdirectory, blocking breakout attempts)
-- **Built-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, auto-loaded from `tools\web_search.ps1`)
+- **Opt-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, enabled with `-AllowWebSearch`)
 - **Opt-in local image generation** (`generate_image` via `stable-diffusion.cpp`'s `sd-server`, enabled with `-AllowImageGen`)
 - **Streaming `/api/chat` support** (live `thinking` and `content` tokens + multi-turn tool calling)
 - **Extensible tool registry** (add tools inline or drop `*.ps1` plugins into `tools\`)
@@ -16,7 +16,7 @@ A self-contained Windows PowerShell terminal agent for local Ollama models with:
 | File | Purpose |
 | --- | --- |
 | `habilis.ps1` | Main script: Win32 sandbox engine, tool registry, built-in file tools, Ollama client, and interactive terminal loop |
-| `tools\web_search.ps1` | Official auto-loaded web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` |
+| `tools\web_search.ps1` | Official opt-in web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` (enabled via `-AllowWebSearch`) |
 | `tools\image_gen.ps1` | Official opt-in image generation extension (`generate_image`) backed by `stable-diffusion.cpp` `sd-server` (enabled via `-AllowImageGen`) |
 | `README.md` | Usage, security design, extension guide, and Ollama/GGUF notes |
 
@@ -43,6 +43,12 @@ Enable opt-in UTF-8 file writing (`write_file`):
 .\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWrite
 ```
 
+Enable opt-in web search & webpage fetching (`web_search`, `web_fetch`):
+
+```powershell
+.\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWebSearch
+```
+
 Enable opt-in local image generation (`generate_image` via `stable-diffusion.cpp` `sd-server`):
 
 ```powershell
@@ -62,6 +68,7 @@ Enable opt-in local image generation (`generate_image` via `stable-diffusion.cpp
 | `-Think` | *(omitted)* | Optional Ollama `think` parameter (`true`, `false`, `low`, `medium`, `high`, `max`). Omitted by default to respect your Modelfile |
 | `-AllowHardLinks` | `$false` | Allow reading files with NTFS link count > 1 (blocked by default; always blocked for writes) |
 | `-AllowWrite` | `$false` | Opt-in write access via `write_file` (read-only by default) |
+| `-AllowWebSearch` | `$false` | Opt-in web access via `web_search` and `web_fetch` (disabled by default) |
 | `-AllowImageGen` | `$false` | Opt-in local image generation via `generate_image` (`tools\image_gen.ps1`); saves validated PNG/JPEG/WebP files inside `-SandboxRoot` without requiring `-AllowWrite` |
 | `-SdServerUrl` | `$env:SD_SERVER_URL` or `http://127.0.0.1:1234` | Base URL for `stable-diffusion.cpp` `sd-server` |
 | `-UnloadLlmForImageGen` | `$false` | Unload the Ollama model (`keep_alive: 0`) before calling `sd-server` to free VRAM on single-GPU systems |
