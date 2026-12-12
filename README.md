@@ -3,7 +3,8 @@
 A self-contained Windows PowerShell terminal agent for local Ollama models with:
 
 - **Strict Win32-enforced filesystem sandboxing** (recursive read-only access inside one allowed subdirectory, blocking breakout attempts)
-- **Opt-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, enabled with `-AllowWebSearch`)
+- **Built-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, auto-loaded from `tools\web_search.ps1`)
+- **Opt-in local image generation** (`generate_image` via `stable-diffusion.cpp`'s `sd-server`, enabled with `-AllowImageGen`)
 - **Streaming `/api/chat` support** (live `thinking` and `content` tokens + multi-turn tool calling)
 - **Extensible tool registry** (add tools inline or drop `*.ps1` plugins into `tools\`)
 - **Zero external dependencies** (works on Windows PowerShell 5.1 and PowerShell 7+)
@@ -15,7 +16,8 @@ A self-contained Windows PowerShell terminal agent for local Ollama models with:
 | File | Purpose |
 | --- | --- |
 | `habilis.ps1` | Main script: Win32 sandbox engine, tool registry, built-in file tools, Ollama client, and interactive terminal loop |
-| `tools\web_search.ps1` | Official opt-in web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` (enabled via `-AllowWebSearch`) |
+| `tools\web_search.ps1` | Official auto-loaded web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` |
+| `tools\image_gen.ps1` | Official opt-in image generation extension (`generate_image`) backed by `stable-diffusion.cpp` `sd-server` (enabled via `-AllowImageGen`) |
 | `README.md` | Usage, security design, extension guide, and Ollama/GGUF notes |
 
 ---
@@ -41,10 +43,10 @@ Enable opt-in UTF-8 file writing (`write_file`):
 .\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWrite
 ```
 
-Enable opt-in web search & webpage fetching (`web_search`, `web_fetch`):
+Enable opt-in local image generation (`generate_image` via `stable-diffusion.cpp` `sd-server`):
 
 ```powershell
-.\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWebSearch
+.\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowImageGen
 ```
 
 ### Parameters
@@ -60,7 +62,9 @@ Enable opt-in web search & webpage fetching (`web_search`, `web_fetch`):
 | `-Think` | *(omitted)* | Optional Ollama `think` parameter (`true`, `false`, `low`, `medium`, `high`, `max`). Omitted by default to respect your Modelfile |
 | `-AllowHardLinks` | `$false` | Allow reading files with NTFS link count > 1 (blocked by default; always blocked for writes) |
 | `-AllowWrite` | `$false` | Opt-in write access via `write_file` (read-only by default) |
-| `-AllowWebSearch` | `$false` | Opt-in web access via `web_search` and `web_fetch` (disabled by default) |
+| `-AllowImageGen` | `$false` | Opt-in local image generation via `generate_image` (`tools\image_gen.ps1`); saves validated PNG/JPEG/WebP files inside `-SandboxRoot` without requiring `-AllowWrite` |
+| `-SdServerUrl` | `$env:SD_SERVER_URL` or `http://127.0.0.1:1234` | Base URL for `stable-diffusion.cpp` `sd-server` |
+| `-UnloadLlmForImageGen` | `$false` | Unload the Ollama model (`keep_alive: 0`) before calling `sd-server` to free VRAM on single-GPU systems |
 | `-TestWrite` | `$false` | With `-AllowWrite`, write and read back a test file then exit before loading plugins or connecting to Ollama |
 | `-MaxToolRounds` | `15` | Max sequential tool-calling iterations per user prompt |
 | `-TimeoutMinutes` | `15` | HTTP timeout per turn (generous for large/accuracy-tuned local models) |
@@ -97,11 +101,18 @@ Off by default; pass `-AllowWebSearch` to enable (zero-config, no API key requir
 6. **`web_fetch(url, start_char?, max_chars?)`**
    Fetches and extracts readable text from a public `http://` or `https://` URL with pagination (`default 16000`, `max 65536` chars). Enforces SSRF protection by rejecting non-HTTP schemes, embedded credentials, `localhost`, and private/loopback/link-local/CGNAT/non-global IPv4 & IPv6 addresses on both the initial URL and every HTTP redirect; disables cookies and default credentials; rejects binary/non-text responses; and caps raw downloads at 2 MB.
 
+### Bundled Image Generation Extension (`tools\image_gen.ps1`)
+
+Off by default; pass `-AllowImageGen` to enable (requires a running [`stable-diffusion.cpp`](https://github.com/leejet/stable-diffusion.cpp) `sd-server` instance, e.g. `sd-server.exe --model-dir .\models`):
+
+7. **`generate_image(prompt, path?, size?, format?, negative_prompt?, steps?, cfg_scale?, seed?, overwrite?)`**
+   Calls `sd-server`'s `POST /v1/images/generations` endpoint (passing optional `negative_prompt`, `seed`, `steps`, and `cfg_scale` via `sd_cpp_extra_args`, while stripping any model-supplied `<sd_cpp_extra_args>` tags from the prompt). Saves validated PNG/JPEG/WebP files strictly inside `-SandboxRoot` via `OllamaSandboxFsV5.WriteImage` (enforcing extension + binary magic signature, `NtCreateFile` + `OBJ_DONT_REPARSE`, and single-link checks without enabling `write_file`). Optional `$env:SD_SERVER_API_KEY` is sent as a Bearer token when set; pass `-UnloadLlmForImageGen` on single-GPU machines to unload Ollama (`keep_alive: 0`) before each generation.
+
 ---
 
 ## Sandbox Security Model
 
-`OllamaSandboxFsV4` (compiled in-memory via `Add-Type`) enforces defense-in-depth containment against untrusted paths emitted by an LLM:
+`OllamaSandboxFsV5` (compiled in-memory via `Add-Type`) enforces defense-in-depth containment against untrusted paths emitted by an LLM:
 
 - **Pre-open lexical checks**: rejects NUL bytes, invalid filename characters (including `*`/`?` wildcards), trailing dots/spaces on path segments, drive letters and NTFS Alternate Data Streams (`:`), rooted/UNC/extended paths (`\...`, `\\...`, `\\?\...`), `..` parent traversal, and reserved Windows DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without extensions).
 - **No symlink/junction traversal or existence oracle**: checks each path component for `IO_REPARSE_TAG_SYMLINK` and `IO_REPARSE_TAG_MOUNT_POINT` before opening the leaf, so probing `junction\nonexistent` fails identically to `junction\secret`.
