@@ -94,7 +94,7 @@ All paths accepted and returned by these tools are **relative to `-SandboxRoot`*
 
 ### Bundled Web Extension (`tools\web_search.ps1`)
 
-Auto-loaded on startup (zero-config, no API key required):
+Off by default; pass `-AllowWebSearch` to enable (zero-config, no API key required):
 
 5. **`web_search(query, max_results?, time_range?, region?)`**
    Searches the web via DuckDuckGo (`html.duckduckgo.com` with automatic fallback to `lite.duckduckgo.com`), strips ads, unwraps redirect URLs, and returns titles, URLs, and snippets (default 5, max 10).

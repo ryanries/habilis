@@ -1376,9 +1376,9 @@ if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
     }
 
     $genericToolsPrompt = @'
-You have access to files inside a single allowed workspace directory. Use your tools (list_files, search_files, read_file, plus any additional registered tools such as web_search and web_fetch) whenever the user asks about files in the workspace or current information from the web.
+You have access to files inside a single allowed workspace directory. Use your tools (list_files, search_files, read_file, plus any additional registered tools) whenever the user asks about files or information in the workspace.
 All file paths must be relative to the workspace root (e.g. "notes/todo.md", not absolute paths).
-You may make multiple sequential or parallel tool calls until you have verified the answer from actual tool results. Never fabricate file contents or web results.
+You may make multiple sequential or parallel tool calls until you have verified the answer from actual tool results. Never fabricate file contents or tool results.
 '@
     if ([string]::IsNullOrWhiteSpace($SystemPrompt)) {
         $SystemPrompt = "You are a helpful local assistant.`n$genericToolsPrompt"
