@@ -3,7 +3,8 @@
     Official zero-config web search and safe webpage fetch extension for habilis.ps1.
 
 .DESCRIPTION
-    Auto-loaded from .\tools\web_search.ps1 on startup. Registers two tools:
+    Opt-in plugin in .\tools\web_search.ps1 enabled when habilis.ps1 is launched with
+    -AllowWebSearch (off by default). Registers two tools:
       - web_search: Zero-config DuckDuckGo search (html.duckduckgo.com with automatic
         fallback to lite.duckduckgo.com; no API key or local server required).
       - web_fetch:  Safe HTTP/HTTPS webpage reader with SSRF protection (blocks private,
@@ -11,6 +12,10 @@
         content-type filtering, bounded download size, HTML-to-text extraction, and
         pagination via start_char/max_chars.
 #>
+
+if (-not (Get-Variable -Name AllowWebSearch -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+    return
+}
 
 Add-Type -AssemblyName System.Net.Http
 try {

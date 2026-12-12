@@ -3,7 +3,7 @@
 A self-contained Windows PowerShell terminal agent for local Ollama models with:
 
 - **Strict Win32-enforced filesystem sandboxing** (recursive read-only access inside one allowed subdirectory, blocking breakout attempts)
-- **Built-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, auto-loaded from `tools\web_search.ps1`)
+- **Opt-in web search & webpage fetching** (zero-config DuckDuckGo search + SSRF-hardened `web_fetch`, enabled with `-AllowWebSearch`)
 - **Streaming `/api/chat` support** (live `thinking` and `content` tokens + multi-turn tool calling)
 - **Extensible tool registry** (add tools inline or drop `*.ps1` plugins into `tools\`)
 - **Zero external dependencies** (works on Windows PowerShell 5.1 and PowerShell 7+)
@@ -15,7 +15,7 @@ A self-contained Windows PowerShell terminal agent for local Ollama models with:
 | File | Purpose |
 | --- | --- |
 | `habilis.ps1` | Main script: Win32 sandbox engine, tool registry, built-in file tools, Ollama client, and interactive terminal loop |
-| `tools\web_search.ps1` | Official auto-loaded web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` |
+| `tools\web_search.ps1` | Official opt-in web extension providing `web_search` (DuckDuckGo) and SSRF-hardened `web_fetch` (enabled via `-AllowWebSearch`) |
 | `README.md` | Usage, security design, extension guide, and Ollama/GGUF notes |
 
 ---
@@ -41,6 +41,12 @@ Enable opt-in UTF-8 file writing (`write_file`):
 .\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWrite
 ```
 
+Enable opt-in web search & webpage fetching (`web_search`, `web_fetch`):
+
+```powershell
+.\habilis.ps1 -Model "your-model-name" -SandboxRoot "D:\AIWorkspace" -AllowWebSearch
+```
+
 ### Parameters
 
 | Parameter | Default | Description |
@@ -54,6 +60,7 @@ Enable opt-in UTF-8 file writing (`write_file`):
 | `-Think` | *(omitted)* | Optional Ollama `think` parameter (`true`, `false`, `low`, `medium`, `high`, `max`). Omitted by default to respect your Modelfile |
 | `-AllowHardLinks` | `$false` | Allow reading files with NTFS link count > 1 (blocked by default; always blocked for writes) |
 | `-AllowWrite` | `$false` | Opt-in write access via `write_file` (read-only by default) |
+| `-AllowWebSearch` | `$false` | Opt-in web access via `web_search` and `web_fetch` (disabled by default) |
 | `-TestWrite` | `$false` | With `-AllowWrite`, write and read back a test file then exit before loading plugins or connecting to Ollama |
 | `-MaxToolRounds` | `15` | Max sequential tool-calling iterations per user prompt |
 | `-TimeoutMinutes` | `15` | HTTP timeout per turn (generous for large/accuracy-tuned local models) |
@@ -83,7 +90,7 @@ All paths accepted and returned by these tools are **relative to `-SandboxRoot`*
 
 ### Bundled Web Extension (`tools\web_search.ps1`)
 
-Auto-loaded on startup (zero-config, no API key required):
+Off by default; pass `-AllowWebSearch` to enable (zero-config, no API key required):
 
 5. **`web_search(query, max_results?, time_range?, region?)`**
    Searches the web via DuckDuckGo (`html.duckduckgo.com` with automatic fallback to `lite.duckduckgo.com`), strips ads, unwraps redirect URLs, and returns titles, URLs, and snippets (default 5, max 10).
